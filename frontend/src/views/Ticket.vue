@@ -36,7 +36,7 @@
             <el-option label="已驳回" value="REJECTED" />
             <el-option label="已撤回" value="CANCELLED" />
           </el-select>
-          <el-input v-model="searchInput" placeholder="工单号 / ID / 创建人 / 任务名" clearable style="width: 200px" @keyup.enter="refreshCurrent" @clear="refreshCurrent" />
+          <el-input v-model="searchInput" placeholder="工单号 / ID / 创建人 / 任务名" clearable style="width: 300px" @keyup.enter="refreshCurrent" @clear="refreshCurrent" />
           <el-button size="small" @click="refreshCurrent">搜索</el-button>
           <el-button size="small" @click="refreshCurrent">刷新</el-button>
         </div>
@@ -46,7 +46,7 @@
       <div class="page-scroll pad-x-12">
       <!-- 工单列表（四视角共用一张表，列内容按视角微调） -->
       <el-table :data="rows" v-loading="loading" class="ticket-table" height="100%" @row-click="onRowClick">
-        <el-table-column label="工单号" width="120">
+        <el-table-column label="工单号" width="150">
           <template #default="{ row }"><span class="mono">{{ row.ticket_no }}</span></template>
         </el-table-column>
         <el-table-column label="类型" width="90">
@@ -68,7 +68,7 @@
             </template>
           </template>
         </el-table-column>
-        <el-table-column label="目标" min-width="160">
+        <el-table-column label="目标" min-width="120">
           <template #default="{ row }">
             <div>{{ targetCell(row).main }}</div>
             <div v-if="targetCell(row).sub" class="text-sub text-xs">{{ targetCell(row).sub }}</div>
@@ -122,6 +122,7 @@
       width="50%"
       min-width="720px"
       :close-on-click-modal="false"
+      mask-class="ticket-dialog-mask"
     >
       <div v-if="currentTicket" class="approval-body">
         <!-- 申请人卡片 -->
@@ -322,24 +323,26 @@
           <div class="reason-box">{{ currentTicket.reason || '—' }}</div>
         </template>
 
-        <!-- 审批链进度：多节点时间线 -->
-        <div class="detail-section-title">审批链进度</div>
-        <ol class="chain-timeline">
-          <li v-for="(cn, i) in chainNodes" :key="i" :class="cn.isRejected ? 'step-rejected' : cn.isApproved ? 'step-done' : cn.isCurr ? 'step-curr' : 'step-pending'">
-            <span class="chain-node-dot" :class="cn.isRejected ? 'dot-rejected' : cn.isApproved ? 'dot-done' : cn.isCurr ? 'dot-curr' : 'dot-pending'"></span>
-            <div class="chain-node-role">
-              {{ approverRoleLabel(cn.node.approver_role) }}
-              <span class="chain-node-status" :class="cn.isRejected ? 'rejected' : cn.isApproved ? 'done' : cn.isCurr ? 'curr' : 'pending'">{{ cn.statusLabel }}</span>
-            </div>
-            <div v-if="cn.isApproved || cn.isRejected" class="chain-node-approver">审批人：{{ cn.node.approver_name }}</div>
-            <div v-if="cn.node.comment" class="chain-node-comment">{{ cn.node.comment }}</div>
-            <div v-if="cn.node.approved_at" class="chain-node-time">{{ formatDate(cn.node.approved_at) }}</div>
-          </li>
-        </ol>
-        <!-- 当前待审批人提示条 -->
-        <div v-if="currentTicket.status === 'PENDING'" class="current-approver-bar">
-          <span>📋</span>
-          <span>当前待审批：{{ currentApproverLabel }}</span>
+        <!-- 审批链进度卡片：时间线 + 当前待审批人提示条同处一张卡片，与其他信息区块层次一致 -->
+        <div class="chain-card">
+          <div class="detail-section-title">审批链进度</div>
+          <ol class="chain-timeline">
+            <li v-for="(cn, i) in chainNodes" :key="i" :class="cn.isRejected ? 'step-rejected' : cn.isApproved ? 'step-done' : cn.isCurr ? 'step-curr' : 'step-pending'">
+              <span class="chain-node-dot" :class="cn.isRejected ? 'dot-rejected' : cn.isApproved ? 'dot-done' : cn.isCurr ? 'dot-curr' : 'dot-pending'"></span>
+              <div class="chain-node-role">
+                {{ approverRoleLabel(cn.node.approver_role) }}
+                <span class="chain-node-status" :class="cn.isRejected ? 'rejected' : cn.isApproved ? 'done' : cn.isCurr ? 'curr' : 'pending'">{{ cn.statusLabel }}</span>
+              </div>
+              <div v-if="cn.isApproved || cn.isRejected" class="chain-node-approver">审批人：{{ cn.node.approver_name }}</div>
+              <div v-if="cn.node.comment" class="chain-node-comment">{{ cn.node.comment }}</div>
+              <div v-if="cn.node.approved_at" class="chain-node-time">{{ formatDate(cn.node.approved_at) }}</div>
+            </li>
+          </ol>
+          <!-- 当前待审批人提示条 -->
+          <div v-if="currentTicket.status === 'PENDING'" class="current-approver-bar">
+            <span>📋</span>
+            <span>当前待审批：{{ currentApproverLabel }}</span>
+          </div>
         </div>
 
         <!-- 我已审批视角：追加展示当前用户在各节点的审批记录 -->
@@ -399,7 +402,7 @@ const BIZ_TYPE_LABEL_MAP = {
   permission: '权限审批', config: '配置变更', schedule: '定时任务',
   model: '模型变更', org: '组织变更', security: '安全设置',
 }
-const BIZ_TYPE_TAG_MAP = { permission: 'primary', config: 'warning', schedule: 'info', model: 'danger', org: 'primary', security: 'warning' }
+const BIZ_TYPE_TAG_MAP = { permission: 'primary', config: 'warning', schedule: 'info', model: 'success', org: 'primary', security: 'warning' }
 
 // 工单状态文案/标签色：走 utils/labels 的共享映射（与后端统一主表大写枚举一致）
 
@@ -896,31 +899,59 @@ onBeforeUnmount(() => {
 }
 
 /* ===== 详情弹窗 ===== */
-/* 位于 BaseDialog 的 body 内：height:100% 撑满弹窗可用高度并内部滚动（同 DocPreviewDialog 用法） */
+/* 位于 BaseDialog 的 body 内：height:100% 撑满弹窗可用高度并内部滚动 */
 .approval-body {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  overscroll-behavior: contain;
+  /* 弹窗 body 统一内边距，替代各子元素各自的横向 margin，视觉上不再贴边 */
+  padding: 16px 20px 20px;
+  scrollbar-width: thin;
+  /* 将滚动内容提升为独立合成层，滚动时直接走 GPU 合成而非每帧重绘，
+     与关闭遮罩 blur 共同消除弹窗滚动卡顿 */
+  will-change: transform;
 }
 
-/* 申请人卡片 */
+/* 弹窗 body 滚动条：覆盖全局 6px 为超细 3px，占位更小、观感更精致；
+   滑块平时半透明可见（不依赖全局 hover 才显示），悬停时加深便于抓取。
+   用 .approval-body:hover 前缀覆盖全局 *:hover 规则，保证特异性必胜 */
+.approval-body::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+
+.approval-body::-webkit-scrollbar-thumb,
+.approval-body:hover::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar-thumb);
+  border-radius: 2px;
+}
+
+.approval-body::-webkit-scrollbar-thumb:hover,
+.approval-body:hover::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+
+/* 申请人卡片：浅灰底卡片与信息格同一色系，顶部主卡片通过更大内边距/阴影突出 */
 .applicant-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 16px;
   background: var(--app-menu-hover);
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--app-border);
-  margin-bottom: 14px;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+  margin-bottom: 16px;
 }
 
 .applicant-avatar {
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
-  background: #409eff;
+  /* 渐变 + 柔和投影让头像成为卡片视觉焦点 */
+  background: linear-gradient(135deg, #409eff 0%, #7b5cff 100%);
+  box-shadow: 0 2px 6px rgba(64, 158, 255, 0.35);
   color: #fff;
   display: flex;
   align-items: center;
@@ -955,6 +986,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
   color: var(--app-text);
   flex-shrink: 0;
+  line-height: 1.4;
 }
 
 .applicant-time-label {
@@ -968,7 +1000,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 600;
   color: var(--app-text);
-  margin: 16px 0 10px;
+  margin: 18px 0 12px;
   padding-left: 8px;
   border-left: 3px solid #409eff;
   line-height: 1.2;
@@ -977,13 +1009,22 @@ onBeforeUnmount(() => {
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 10px 20px;
+  gap: 10px;
+}
+
+/* 信息单元格卡片化：浅色底 + 圆角 + 内边距，让每条信息成为独立"信息格"，层次更清晰 */
+.detail-cell {
+  min-width: 0;
+  background: var(--app-menu-hover);
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  padding: 10px 12px;
 }
 
 .detail-cell-label {
   font-size: 12px;
   color: var(--app-text-sub);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .detail-cell-value {
@@ -1012,6 +1053,7 @@ onBeforeUnmount(() => {
   border-left: 3px solid #e6a23c;
   border-radius: 0 6px 6px 0;
   padding: 12px 16px;
+  margin: 0;
   font-size: 13px;
   color: var(--app-text);
   line-height: 1.7;
@@ -1053,6 +1095,19 @@ html.dark .reason-box {
 .secret-hint {
   margin-top: 8px;
   font-size: 12px;
+}
+
+/* 审批链进度卡片：浅灰底容器，把时间线与提示条收拢成独立区块，与信息格、申请人卡片形成统一卡片体系 */
+.chain-card {
+  margin-top: 18px;
+  background: var(--app-menu-hover);
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.chain-card .detail-section-title {
+  margin-top: 0;
 }
 
 /* 审批链时间线 */
@@ -1177,12 +1232,12 @@ html.dark .reason-box {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
+  padding: 10px 14px;
   background: #ecf5ff;
   border-radius: 6px;
   font-size: 13px;
   color: #409eff;
-  margin-top: 16px;
+  margin: 16px 0 0;
   font-weight: 500;
 }
 
@@ -1195,10 +1250,19 @@ html.dark .current-approver-bar {
 /* 我的审批记录卡片 */
 .my-approval-box {
   background: #ecf5ff;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 12px 14px;
   border-left: 3px solid #409eff;
   margin-bottom: 8px;
+}
+
+.my-approval-box:last-child {
+  margin-bottom: 0;
+}
+
+/* 浅蓝底上的信息格改回白底，避免嵌套两层灰蓝背景导致层次混乱 */
+.my-approval-box .detail-cell {
+  background: var(--app-card-bg);
 }
 
 /* 详情弹窗底部按钮 */
@@ -1206,5 +1270,20 @@ html.dark .current-approver-bar {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+</style>
+
+<style>
+/* 工单详情弹窗遮罩（全局，非 scoped）：
+   el-dialog 会 teleport 到 <body>，页面内的 :deep() 规则无法命中遮罩，
+   此前试图用 .ticket-page :deep(.base-dialog-mask) 降低 blur 实际从未生效，
+   遮罩一直停留在 BaseDialog 默认的 blur(2px)，滚动弹窗内容时浏览器需持续
+   对弹窗背后的整页做模糊采样，产生大量合成开销导致卡顿。
+   因此这里通过 mask-class 换掉默认遮罩类，并显式关闭 backdrop-filter：
+   弹窗内容滚动即走纯 GPU 合成，滚动性能明显改善（代价是背景不再模糊，改为纯色遮罩）。 */
+.ticket-dialog-mask {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 </style>

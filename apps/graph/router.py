@@ -369,8 +369,12 @@ def _decide_route_rag_only(query: str, user, node_ids=None, root_types=None) -> 
 
     直接走基础混合检索（向量 + BM25 + RRF + Rerank），
     不调用 Embedding 做 Wiki/GraphRAG 检索，延迟最低。
+
+    基础检索完全无命中时（上层会因 context 为空直接拒答），再降级走一次
+    hybrid_search 借「改写扩展词 + 子查询」补召回（见 apps/retrieval/query_transform.py）。
+    这样正常命中路径不额外付出改写 LLM 延迟，只在"本来答不出"的场景多花一次改写成本换取可答性。
     """
-    from apps.retrieval.hybrid import _search_core
+    from apps.retrieval.hybrid import _search_core, hybrid_search
 
     t0 = time.time()
     route_trace = []
@@ -384,6 +388,16 @@ def _decide_route_rag_only(query: str, user, node_ids=None, root_types=None) -> 
         logger.exception(f'[Router] RAG 检索失败: {e}')
         rag_result = {'chunks': [], 'stats': {}}
         rag_latency = 0
+
+    # 基础检索零命中 → 改写补召回兜底；失败则保留原结果（不影响主流程）
+    if not rag_result.get('chunks'):
+        try:
+            t_rag = time.time()
+            rag_result = hybrid_search(query, user, do_rerank=True,
+                                       node_ids=node_ids, root_types=root_types)
+            rag_latency += int((time.time() - t_rag) * 1000)
+        except Exception as e:
+            logger.warning(f'[Router] 改写补召回失败，沿用基础检索结果: {e}')
 
     rag_chunks = rag_result.get('chunks', [])
     rag_confidence = min(1.0, 0.3 + len(rag_chunks) * 0.05)

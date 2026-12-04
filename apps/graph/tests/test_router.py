@@ -680,22 +680,26 @@ class TestDecideRouteRagOnly:
         assert result['route_trace'][-1]['latency_ms'] >= 0
 
     @patch('apps.retrieval.hybrid._search_core')
-    def test_exception_returns_empty(self, mock_core):
-        """_search_core 抛异常时应捕获，返回空结果（chunks 为空，confidence=0.3）"""
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_exception_returns_empty(self, mock_hybrid, mock_core):
+        """_search_core 抛异常时应捕获；补召回也无命中时返回空结果（confidence=0.3）"""
         mock_core.side_effect = ConnectionError('db down')
+        mock_hybrid.return_value = {'chunks': [], 'stats': {}}
         user = MagicMock()
         from apps.graph.router import _decide_route_rag_only
         result = _decide_route_rag_only('q', user)
 
-        # 异常被捕获后 rag_result 为 {'chunks': [], 'stats': {}}，不会走到 result.get
+        # 异常被捕获后 rag_result 为 {'chunks': [], 'stats': {}}，补召回兜底仍无命中
         assert result['chunks'] == []
         assert result['confidence'] == 0.3  # 0.3 + 0 chunks
         assert result['source'] == 'rag'
 
     @patch('apps.retrieval.hybrid._search_core')
-    def test_exception_fallback_empty_structure(self, mock_core):
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_exception_fallback_empty_structure(self, mock_hybrid, mock_core):
         """_search_core 返回缺少 chunks 键的字典时，chunks 应为空列表"""
         mock_core.return_value = {'stats': {}}
+        mock_hybrid.return_value = {'chunks': [], 'stats': {}}
         user = MagicMock()
         from apps.graph.router import _decide_route_rag_only
         result = _decide_route_rag_only('q', user)
@@ -706,9 +710,11 @@ class TestDecideRouteRagOnly:
         assert result['route_trace'][-1]['latency_ms'] >= 0
 
     @patch('apps.retrieval.hybrid._search_core')
-    def test_empty_chunks(self, mock_core):
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_empty_chunks(self, mock_hybrid, mock_core):
         """空 chunks 时 confidence 应为 0.3"""
         mock_core.return_value = {'chunks': [], 'stats': {}}
+        mock_hybrid.return_value = {'chunks': [], 'stats': {}}
         user = MagicMock()
         from apps.graph.router import _decide_route_rag_only
         result = _decide_route_rag_only('q', user)
@@ -717,9 +723,53 @@ class TestDecideRouteRagOnly:
         assert result['context'] == ''
 
     @patch('apps.retrieval.hybrid._search_core')
-    def test_no_node_ids_or_root_types(self, mock_core):
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_empty_then_fallback_to_rewrite_recall(self, mock_hybrid, mock_core):
+        """基础检索零命中时，应降级走 hybrid_search 借改写扩展词补召回并采用其结果"""
+        mock_core.return_value = {'chunks': [], 'stats': {}}
+        mock_hybrid.return_value = {'chunks': [{'doc_title': 'D1'}], 'stats': {}}
+        user = MagicMock()
+        from apps.graph.router import _decide_route_rag_only
+        result = _decide_route_rag_only('后端登录接口是什么', user, node_ids=[1])
+
+        mock_core.assert_called_once_with('后端登录接口是什么', user, do_rerank=True,
+                                         node_ids=[1], root_types=None)
+        mock_hybrid.assert_called_once_with('后端登录接口是什么', user, do_rerank=True,
+                                           node_ids=[1], root_types=None)
+        assert len(result['chunks']) == 1
+        # confidence = min(1.0, 0.3 + 1 * 0.05) = 0.35
+        assert result['confidence'] == 0.35
+
+    @patch('apps.retrieval.hybrid._search_core')
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_nonempty_skips_fallback(self, mock_hybrid, mock_core):
+        """基础检索有命中时不应触发补召回（保证快速问答低延迟）"""
+        mock_core.return_value = {'chunks': [{'doc_title': 'D1'}], 'stats': {}}
+        user = MagicMock()
+        from apps.graph.router import _decide_route_rag_only
+        _decide_route_rag_only('q', user)
+
+        mock_hybrid.assert_not_called()
+
+    @patch('apps.retrieval.hybrid._search_core')
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_fallback_exception_keeps_empty(self, mock_hybrid, mock_core):
+        """补召回自身异常时不应阻断主流程，仍返回空结果"""
+        mock_core.return_value = {'chunks': [], 'stats': {}}
+        mock_hybrid.side_effect = ConnectionError('llm down')
+        user = MagicMock()
+        from apps.graph.router import _decide_route_rag_only
+        result = _decide_route_rag_only('q', user)
+
+        assert result['chunks'] == []
+        assert result['confidence'] == 0.3
+
+    @patch('apps.retrieval.hybrid._search_core')
+    @patch('apps.retrieval.hybrid.hybrid_search')
+    def test_no_node_ids_or_root_types(self, mock_hybrid, mock_core):
         """node_ids / root_types 为 None 时应透传"""
         mock_core.return_value = {'chunks': [], 'stats': {}}
+        mock_hybrid.return_value = {'chunks': [], 'stats': {}}
         user = MagicMock()
         from apps.graph.router import _decide_route_rag_only
         _decide_route_rag_only('q', user, node_ids=None, root_types=None)

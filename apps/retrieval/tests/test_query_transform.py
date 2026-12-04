@@ -277,6 +277,66 @@ class TestSearchWithTransform:
         mock_rerank.assert_not_called()
         assert [c['chunk_id'] for c in r['chunks']] == [5, 6]
 
+    @patch('apps.retrieval.rerank.rerank_docs')
+    @patch('apps.retrieval.query_transform.rrf_fuse')
+    @patch('apps.retrieval.hybrid._search_core')
+    @patch('apps.retrieval.query_transform.get_llm')
+    def test_low_confidence_then_expansions_participate_in_recall(
+            self, mock_get_llm, mock_core, mock_rrf, mock_rerank):
+        """改写扩展词（expansions）应参与补召回：无分解子查询时也能补召回并合并"""
+        mock_get_llm.return_value.chat.side_effect = [
+            {'content': '{"rewritten_query": "后端登录接口", "expansions": ["登录 API", "login API"], "changed": true}'},
+            {'content': '{"need_decompose": false, "sub_queries": []}'},
+        ]
+
+        def _fake_core(query, *args, **kwargs):
+            # 改写问法零命中，扩展词命中
+            if query == '后端登录接口':
+                return {'chunks': [], 'stats': {}, 'raw': {}}
+            return {'chunks': [_chunk(9)], 'stats': {}, 'raw': {}}
+        mock_core.side_effect = _fake_core
+        mock_rrf.return_value = [_chunk(9), _chunk(8)]
+        mock_rerank.return_value = [_chunk(9)]
+
+        r = search_with_transform('后端登录接口是什么', MagicMock())
+
+        # 主检索 1 次 + 2 个扩展词各 1 次
+        assert [call.args[0] for call in mock_core.call_args_list] == \
+            ['后端登录接口', '登录 API', 'login API']
+        # 补召回路不重复精排
+        assert all(call.kwargs.get('do_rerank') is False
+                   for call in mock_core.call_args_list[1:])
+        assert [c['chunk_id'] for c in r['chunks']] == [9]
+        assert r['transform']['decomposed'] is True
+        # 合并后仍以原始 query 精排
+        assert mock_rerank.call_args.args[0] == '后端登录接口是什么'
+
+    @patch('apps.retrieval.rerank.rerank_docs')
+    @patch('apps.retrieval.query_transform.rrf_fuse')
+    @patch('apps.retrieval.hybrid._search_core')
+    @patch('apps.retrieval.query_transform.get_llm')
+    def test_extra_recall_drops_inherited_query_vector(
+            self, mock_get_llm, mock_core, mock_rrf, mock_rerank):
+        """补召回查询必须自带向量：不能沿用调用方透传的 query_vector，否则退化为同一路召回"""
+        mock_get_llm.return_value.chat.side_effect = [
+            {'content': '{"rewritten_query": "q", "expansions": ["e1"], "changed": true}'},
+            {'content': '{"need_decompose": false, "sub_queries": []}'},
+        ]
+
+        def _fake_core(query, *args, **kwargs):
+            if query == 'q':
+                return {'chunks': [_chunk(1, rerank_score=0.1)], 'stats': {}, 'raw': {}}
+            return {'chunks': [_chunk(2)], 'stats': {}, 'raw': {}}
+        mock_core.side_effect = _fake_core
+        mock_rrf.return_value = [_chunk(1), _chunk(2)]
+        mock_rerank.return_value = [_chunk(2)]
+
+        search_with_transform('原始问题', MagicMock(), query_vector=[0.1, 0.2])
+
+        # 主检索沿用透传向量；补召回查询不带 query_vector
+        assert mock_core.call_args_list[0].kwargs.get('query_vector') == [0.1, 0.2]
+        assert 'query_vector' not in mock_core.call_args_list[1].kwargs
+
 
 # ============================================================================
 # hybrid_search 包装（开关）

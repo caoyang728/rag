@@ -229,9 +229,10 @@ def search_with_transform(query: str, user, root_types: Optional[List[str]] = No
     流程：
     1. 改写：LLM 改写 + 同义词扩展得到 rewritten_query（失败降级为原始 Query）
     2. 混合检索：用 rewritten_query 走 _search_core 完整链路（向量+BM25+RRF+Rerank）
-    3. 置信度判定：改写后结果置信度 < QUERY_DECOMPOSE_THRESHOLD 时触发分解
-    4. 分解召回：各子查询独立 _search_core（不做 Rerank 省成本），单路失败不影响整体
-    5. 合并重排：改写结果 + 子查询结果 RRF 合并去重，再以原始 query Rerank
+    3. 置信度判定：改写后结果置信度 < QUERY_DECOMPOSE_THRESHOLD 时触发补召回
+    4. 补召回：改写扩展词（expansions）与分解子查询逐路独立 _search_core
+       （不做 Rerank 省成本），单路失败不影响整体
+    5. 合并重排：改写结果 + 各补召回结果 RRF 合并去重，再以原始 query Rerank
 
     返回结构与 hybrid_search 完全一致（对外契约不变），额外携带：
         'transform': {'enabled', 'rewrite': {...}, 'confidence',
@@ -266,8 +267,14 @@ def search_with_transform(query: str, user, root_types: Optional[List[str]] = No
     confidence = _compute_confidence(chunks)
     transform['confidence'] = round(confidence, 4)
 
-    # 3. 改写后置信度不足 → 尝试分解
+    # 3. 改写后置信度不足 → 扩展词 + 分解子查询补召回
     if confidence < _decompose_threshold():
+        # 3.1 改写产生的同义扩展词（expansions）参与补召回：
+        #     expansions 是 LLM 选出的高检索价值同义表述（如"后端登录接口"→"登录 API"/"login API"），
+        #     当原始/改写问法在向量与 BM25 上都召不到答案时（跨语言、口语化问法常见），
+        #     扩展词往往能直接命中；此前 expansions 只写审计、不进入检索，改写对召回实际零增益。
+        extra_queries = [e for e in rw['expansions'] if e]
+        # 3.2 扩展词之外再叠加查询分解的子查询（多意图复杂问题）
         dc = decompose_query(query)
         transform['decompose'] = {
             'original': query,
@@ -277,19 +284,23 @@ def search_with_transform(query: str, user, root_types: Optional[List[str]] = No
             'error': dc['error'],
             'latency_ms': dc['latency_ms'],
         }
-        sub_queries = dc['sub_queries'] if dc['need_decompose'] else []
-        if sub_queries:
-            # 4. 各子查询逐路召回（不做 Rerank 减少重复精排成本）
+        if dc['need_decompose']:
+            extra_queries += dc['sub_queries']
+        if extra_queries:
+            # 补召回查询与改写查询语义不同，必须各自计算向量：不能沿用调用方透传的
+            # query_vector（那是原始 query 的向量），否则补召回会退化成与主检索同一路召回。
+            extra_kwargs = {k: v for k, v in kwargs.items() if k != 'query_vector'}
+            # 4. 各补召回查询逐路召回（不做 Rerank 减少重复精排成本，单路失败不影响整体）
             sub_lists = []
-            for sq in sub_queries:
+            for sq in extra_queries:
                 try:
                     sub_ret = _search_core(sq, user, root_types=root_types,
                                            node_path_prefix=node_path_prefix,
-                                           node_ids=node_ids, do_rerank=False, **kwargs)
+                                           node_ids=node_ids, do_rerank=False, **extra_kwargs)
                     sub_lists.append(sub_ret.get('chunks', []))
                 except Exception as e:
-                    logger.warning(f'[QueryTransform] sub query search failed: {sq!r}: {e}')
-            # 5. 改写结果 + 各子查询结果 RRF 合并去重，再以原始 query 精排
+                    logger.warning(f'[QueryTransform] extra query search failed: {sq!r}: {e}')
+            # 5. 改写结果 + 各补召回结果 RRF 合并去重，再以原始 query 精排
             candidate_lists = [lst for lst in [chunks] + sub_lists if lst]
             if candidate_lists:
                 fused = rrf_fuse(*candidate_lists, top_k=30)
